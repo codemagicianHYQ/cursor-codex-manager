@@ -1,18 +1,30 @@
 # Cursor / Codex Manager
 
-Windows 本地工具：用网页管理 **Cursor 工作区 / 对话归档与硬删**，以及 **Codex Keep-in-sync** 开关。
+Windows 本地工具：两个独立工作台，分别管理 **Cursor** 与 **Codex**，互不串数据。
 
-> 会读写本机 Cursor / Codex 用户数据。请先退出 Cursor 再做删除类操作。作者不对数据损坏负责——硬删前会做轻量备份，但仍建议自行留底。
+> 会读写本机 Cursor / Codex 用户数据。删除前请退出对应软件。作者不对数据损坏负责——硬删前会做轻量备份，但仍建议自行留底。
 
 ## 功能
 
-| 页 | 说明 |
-|----|------|
+顶部切换 **Cursor 工作台** / **Codex 工作台**，两边操作隔离。
+
+### Cursor 工作台
+
+| 页     | 说明                                                                                                      |
+| ------ | --------------------------------------------------------------------------------------------------------- |
 | 工作区 | 清理 Recents / workspaceStorage；可开「硬删除」连带清关联对话与 `~/.cursor/projects` 旁路（不删磁盘源码） |
-| 对话 | 按项目归档 / 硬删；可选同时删除 `agent-transcripts` |
-| 同步 | Codex「Keep imports in sync」 |
-| 标题 | 补缺对话标题 |
-| MCP | Cursor ↔ Codex MCP 对照 |
+| 对话   | 按项目归档 / 硬删；可选同时删除 `agent-transcripts`                                                       |
+| 标题   | 补缺对话标题                                                                                              |
+
+### Codex 工作台
+
+| 页   | 说明                                                          |
+| ---- | ------------------------------------------------------------- |
+| 会话 | 按项目归档 / 硬删 `~/.codex/sessions`（索引 + SQLite 线程行） |
+| 同步 | Codex「Keep imports in sync」                                 |
+| MCP  | Cursor ↔ Codex MCP 对照（只读）                               |
+
+Cursor 硬删对话不会动 Codex 会话；Codex 硬删会话不会动 Cursor `state.vscdb`。
 
 适配较新 Cursor：`composerHeaders` 独立 SQLite 表。
 
@@ -28,14 +40,14 @@ pip install -r requirements.txt
 
 ## 启动
 
-| 方式 | 说明 |
-|------|------|
-| 双击 `open.vbs` | 无黑窗；会重启占用 8501 的旧进程再打开 |
-| `open.bat` / `run.bat` | 控制台可见 |
-| `python launch.py` | 同上 |
-| `python launch.py --reuse` | 若已在跑则只开浏览器 |
+| 方式                       | 说明                                   |
+| -------------------------- | -------------------------------------- |
+| 双击 `open.vbs`            | 无黑窗；会重启占用 8501 的旧进程再打开 |
+| `open.bat` / `run.bat`     | 控制台可见                             |
+| `python launch.py`         | 同上                                   |
+| `python launch.py --reuse` | 若已在跑则只开浏览器                   |
 
-浏览器打开：http://127.0.0.1:8501  
+浏览器打开：http://127.0.0.1:8501
 
 可选开机启动：`install_startup.ps1`
 

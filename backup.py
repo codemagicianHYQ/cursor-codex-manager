@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from datetime import datetime
 from pathlib import Path
@@ -169,6 +170,78 @@ def backup_workspace_paths(store: SyncStore, paths: list[str], *, reason: str) -
                 "reason": reason,
                 "paths": paths,
                 "note": "workspace list snapshots only; source folders on disk untouched",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _rotate()
+    return dest
+
+
+def backup_codex_sessions(
+    sessions: list[Any], *, reason: str, max_file_bytes: int = 80 * 1024 * 1024
+) -> Path | None:
+    """Snapshot Codex session metadata + rollout files (skip oversized transcripts)."""
+    recs = [s for s in sessions if getattr(s, "session_id", None)]
+    if not recs:
+        return None
+    ensure_data_dir()
+    BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
+    dest = BACKUP_ROOT / _stamp(reason)
+    dest.mkdir(parents=True, exist_ok=True)
+
+    copied: list[str] = []
+    skipped: list[str] = []
+    meta: list[dict[str, Any]] = []
+    for rec in recs:
+        item = {
+            "session_id": rec.session_id,
+            "title": getattr(rec, "title", ""),
+            "cwd": getattr(rec, "cwd", ""),
+            "source": getattr(rec, "source", ""),
+            "status": getattr(rec, "status", ""),
+            "rollout_path": getattr(rec, "rollout_path", ""),
+            "size_bytes": int(getattr(rec, "size_bytes", 0) or 0),
+        }
+        src = Path(rec.rollout_path) if rec.rollout_path else None
+        if src and src.is_file():
+            try:
+                size = src.stat().st_size
+            except OSError:
+                size = 0
+            item["size_bytes"] = size
+            if 0 < size <= max_file_bytes:
+                target = dest / src.name
+                try:
+                    shutil.copy2(src, target)
+                    copied.append(src.name)
+                    item["copied"] = src.name
+                except OSError:
+                    skipped.append(str(src))
+                    item["copied"] = None
+            else:
+                skipped.append(str(src))
+                item["copied"] = None
+                item["skip_reason"] = "oversized" if size > max_file_bytes else "empty"
+        else:
+            item["copied"] = None
+        meta.append(item)
+
+    (dest / "codex_sessions.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    (dest / "manifest.json").write_text(
+        json.dumps(
+            {
+                "created_at": time.time(),
+                "reason": reason,
+                "session_ids": [r.session_id for r in recs],
+                "copied": copied,
+                "skipped": skipped,
+                "note": "Codex-only backup; Cursor databases untouched",
             },
             ensure_ascii=False,
             indent=2,
