@@ -440,6 +440,113 @@ class CursorStore:
                 removed2.append(entry)
             self.set_json("cursor/glass.removedProjects", removed2)
 
+    def _path_matches(self, candidate: str, path_norm: str) -> bool:
+        if not candidate:
+            return False
+        cn = normalize_path_key(candidate)
+        if cn == path_norm:
+            return True
+        # parent/child: only exact; never substring false positive
+        return False
+
+    def find_cursor_project_dirs(self, path: str) -> list[Path]:
+        """`.cursor/projects/<slug>` and `.cursor/worktrees/...` that map to this path."""
+        from chats import decode_project_slug
+
+        path_norm = normalize_path_key(path)
+        hits: list[Path] = []
+        projects = Path.home() / ".cursor" / "projects"
+        if projects.is_dir():
+            for d in projects.iterdir():
+                if not d.is_dir():
+                    continue
+                decoded = decode_project_slug(d.name)
+                if decoded and self._path_matches(decoded, path_norm):
+                    hits.append(d)
+                    continue
+                # slug guess: d-Flutter <-> D:\Flutter
+                if self._slug_looks_like_path(d.name, path_norm):
+                    hits.append(d)
+        worktrees = Path.home() / ".cursor" / "worktrees"
+        if worktrees.is_dir():
+            for d in worktrees.rglob("*"):
+                if not d.is_dir():
+                    continue
+                # worktrees/<repo>/<name> — match if decoded path equals
+                try:
+                    if normalize_path_key(str(d.resolve())) == path_norm:
+                        hits.append(d)
+                except OSError:
+                    pass
+                # also: worktree folder named after leaf, with parent repo path file
+                meta = d / "workspace.json"
+                if meta.is_file():
+                    try:
+                        data = json.loads(meta.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        continue
+                    uri = str(data.get("folder") or data.get("workspace") or "")
+                    p = uri_to_path(uri) if uri.startswith("file:") else uri
+                    if p and self._path_matches(p, path_norm):
+                        hits.append(d)
+        # unique
+        seen: set[str] = set()
+        out: list[Path] = []
+        for h in hits:
+            key = str(h.resolve()) if h.exists() else str(h)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(h)
+        return out
+
+    @staticmethod
+    def _slug_looks_like_path(slug: str, path_norm: str) -> bool:
+        s = (slug or "").strip()
+        if len(s) < 3 or s[1] != "-" or not s[0].isalpha():
+            return False
+        guess = f"{s[0]}:/{s[2:].replace('-', '/')}".lower().rstrip("/")
+        return guess == path_norm or path_norm.endswith("/" + s[2:].replace("-", "/").lower())
+
+    def hard_remove_workspace(
+        self,
+        path: str,
+        *,
+        sync_store: Any | None = None,
+        chat_ids: list[str] | None = None,
+        remove_transcripts: bool = True,
+        remove_cursor_sidecar: bool = True,
+    ) -> dict[str, Any]:
+        """Hard wipe Cursor-side data for a workspace.
+
+        - Always: list/metadata/workspaceStorage cleanup (same as remove_workspace)
+        - Hard: delete related composer chats (+ bubbles) via sync_store
+        - Optional: wipe ``~/.cursor/projects/<slug>`` / matching worktrees cache
+        - Never deletes the project's source tree on disk (D:\\... code folders).
+        """
+        result: dict[str, Any] = {
+            "path": path,
+            "chats": 0,
+            "sidecar_dirs": [],
+            "list_removed": True,
+        }
+        ids = [c for c in (chat_ids or []) if c]
+        if sync_store is not None and ids:
+            for cid in ids:
+                acts = sync_store.hard_delete_chat(
+                    cid, remove_transcript=remove_transcripts
+                )
+                if acts:
+                    result["chats"] += 1
+        # list + workspaceStorage
+        self.remove_workspace(path)
+        if remove_cursor_sidecar:
+            for d in self.find_cursor_project_dirs(path):
+                shutil.rmtree(d, ignore_errors=True)
+                if not d.exists():
+                    result["sidecar_dirs"].append(str(d))
+        return result
+
     def rename_workspace_display(self, path: str, new_name: str) -> None:
         path_norm = normalize_path_key(path)
 

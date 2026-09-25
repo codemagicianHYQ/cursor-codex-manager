@@ -8,7 +8,7 @@ Windows 本地工具：用网页管理 **Cursor 工作区 / 对话归档与硬�
 
 | 页 | 说明 |
 |----|------|
-| 工作区 | 清理 Recents / workspaceStorage 幽灵项（不删磁盘源码） |
+| 工作区 | 清理 Recents / workspaceStorage；可开「硬删除」连带清关联对话与 `~/.cursor/projects` 旁路（不删磁盘源码） |
 | 对话 | 按项目归档 / 硬删；可选同时删除 `agent-transcripts` |
 | 同步 | Codex「Keep imports in sync」 |
 | 标题 | 补缺对话标题 |

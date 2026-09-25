@@ -464,7 +464,7 @@ tab_ws, tab_chats, tab_sync, tab_titles, tab_mcp, tab_help = st.tabs(
 # ---------- Workspaces ----------
 with tab_ws:
     st.markdown(
-        '<p class="hint">只改 Cursor 列表缓存，不删磁盘源码。删除前会做列表快照备份。</p>',
+        '<p class="hint">普通删除：清列表/缓存。硬删除：再清该工作区关联对话与 ~/.cursor 旁路缓存。<b>从不删磁盘源码</b>。</p>',
         unsafe_allow_html=True,
     )
     if not ws_store.ok():
@@ -472,7 +472,7 @@ with tab_ws:
     else:
         allow_write = write_guard("force_write_ws")
 
-        f1, f2, f3 = st.columns([2.4, 1.2, 1])
+        f1, f2, f3, f4 = st.columns([2.0, 1.0, 1.0, 0.9])
         with f1:
             q_ws = st.text_input(
                 "筛选",
@@ -483,9 +483,34 @@ with tab_ws:
         with f2:
             only_ghost = st.checkbox("只看幽灵", value=False)
         with f3:
+            ws_hard = st.toggle("硬删除", value=False, key="ws_hard_toggle")
+        with f4:
             if st.button("刷新", key="ws_refresh", use_container_width=True):
                 _bust_caches()
                 st.rerun()
+
+        ws_del_tx = False
+        ws_del_sidecar = True
+        if ws_hard:
+            h1, h2 = st.columns(2)
+            with h1:
+                ws_del_tx = st.checkbox(
+                    "同时删除 agent-transcripts",
+                    value=True,
+                    key="ws_hard_del_transcript",
+                    help="硬删关联对话时，一并删 %USERPROFILE%\\.cursor\\projects\\...\\agent-transcripts",
+                )
+            with h2:
+                ws_del_sidecar = st.checkbox(
+                    "删除 .cursor/projects 旁路目录",
+                    value=True,
+                    key="ws_hard_del_sidecar",
+                    help="删掉映射到该路径的 ~/.cursor/projects/<slug> 等缓存目录（不是你的项目源码）",
+                )
+            st.caption(
+                "硬删除：列表 + workspaceStorage + 绑定该路径的对话(headers/Data/bubble) "
+                "+ 可选 transcript / .cursor 旁路。项目盘符下的源码文件夹不会动。"
+            )
 
         items = list(load_workspaces())
         if q_ws.strip():
@@ -554,24 +579,69 @@ with tab_ws:
             },
         )
         sel_idx = list(event.selection.rows) if event and event.selection else []
-        a1, a2 = st.columns([1, 3])
+        a1, a2 = st.columns([1.3, 2.7])
+        del_label = (
+            f"硬删除选中 ({len(sel_idx)})" if ws_hard else f"删除选中 ({len(sel_idx)})"
+        )
         with a1:
             do_del = st.button(
-                f"删除选中 ({len(sel_idx)})",
+                del_label,
                 type="primary",
                 disabled=not sel_idx or not allow_write,
                 use_container_width=True,
                 key="ws_batch_del",
             )
         with a2:
-            st.caption("远程 SSH/WSL 也可清（只清本地缓存，不删磁盘源码）。")
+            st.caption(
+                "远程 SSH/WSL 也可清。硬删只清 Cursor 侧数据，不删磁盘源码。"
+                if ws_hard
+                else "普通删除：只清列表/workspaceStorage 缓存，不删磁盘源码。"
+            )
         if do_del and allow_write:
+            from cursor_workspace_store import normalize_path_key
+
             paths = [view_items[i].path for i in sel_idx if 0 <= i < len(view_items)]
-            bak = backup_workspace_paths(store, paths, reason="workspace-remove")
-            for p in paths:
-                ws_store.remove_workspace(p)
+            reason = "workspace-hard-remove" if ws_hard else "workspace-remove"
+            bak = backup_workspace_paths(store, paths, reason=reason)
+            total_chats = 0
+            sidecar_n = 0
+            if ws_hard:
+                from backup import backup_chats
+
+                chat_recs = load_chats_light()
+                for p in paths:
+                    pn = normalize_path_key(p)
+                    ids = [
+                        r.composer_id
+                        for r in chat_recs
+                        if r.composer_id
+                        and normalize_path_key(r.workspace_path or "") == pn
+                    ]
+                    ids = list(dict.fromkeys(ids))
+                    if ids:
+                        backup_chats(
+                            store, ids, reason="workspace-hard-remove-chats"
+                        )
+                    info = ws_store.hard_remove_workspace(
+                        p,
+                        sync_store=store,
+                        chat_ids=ids,
+                        remove_transcripts=ws_del_tx,
+                        remove_cursor_sidecar=ws_del_sidecar,
+                    )
+                    total_chats += int(info.get("chats") or 0)
+                    sidecar_n += len(info.get("sidecar_dirs") or [])
+            else:
+                for p in paths:
+                    ws_store.remove_workspace(p)
             _bust_caches()
-            msg = f"已移除 {len(paths)} 条 · 请退出并重开 Cursor"
+            if ws_hard:
+                msg = (
+                    f"已硬删除 {len(paths)} 个工作区缓存 · 关联对话 {total_chats} · "
+                    f"旁路目录 {sidecar_n} · 请退出并重开 Cursor"
+                )
+            else:
+                msg = f"已移除 {len(paths)} 条 · 请退出并重开 Cursor"
             if bak:
                 msg += f" · 备份 `{bak.name}`"
             st.success(msg)
