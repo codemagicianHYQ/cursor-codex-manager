@@ -13,8 +13,9 @@ Windows 本地工具：两个独立工作台，分别管理 **Cursor** 与 **Cod
 | 页     | 说明                                                                                                      |
 | ------ | --------------------------------------------------------------------------------------------------------- |
 | 工作区 | 清理 Recents / workspaceStorage；可开「硬删除」连带清关联对话与 `~/.cursor/projects` 旁路（不删磁盘源码） |
-| 对话   | 按项目归档 / 硬删；可选同时删除 `agent-transcripts`                                                       |
+| 对话   | 按项目归档 / 硬删；可选同时删除 `agent-transcripts`（列表页按 id 精确读，不扫整库）                        |
 | 标题   | 补缺对话标题                                                                                              |
+| 维护   | 显示 `state.vscdb` 体积；Cursor 退出后可 VACUUM 压缩（支持经 `%TEMP%` 中转）                              |
 
 ### Codex 工作台
 
@@ -28,11 +29,13 @@ Cursor 硬删对话不会动 Codex 会话；Codex 硬删会话不会动 Cursor `
 
 适配较新 Cursor：`composerHeaders` 独立 SQLite 表。
 
+硬删对话后 **文件体积不会立刻变小**，请到「维护」页压缩。`agentKv:blob:*` 不含 composerId，无法随单条对话精确回收。
+
 ## 环境
 
 - Windows 10/11
 - Python 3.10+
-- 已安装 Cursor（对话库在 `%APPDATA%\Cursor` 或你自定义的 user-data）
+- 已安装 Cursor（对话库在 `%APPDATA%\Cursor`、junction 目标，或 `data/user_data_path.txt`）
 
 ```bash
 pip install -r requirements.txt

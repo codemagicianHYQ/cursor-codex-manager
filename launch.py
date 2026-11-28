@@ -94,17 +94,22 @@ def main() -> int:
     log_f = open(log, "w", encoding="utf-8")
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
+    # open.vbs 可能用 py 启动；统一换成带控制台的 python 跑 streamlit 更稳
+    exe = sys.executable
+    if exe.lower().endswith("pythonw.exe"):
+        cand = exe[:-10] + "python.exe"
+        if Path(cand).is_file():
+            exe = cand
     subprocess.Popen(
         [
-            sys.executable.replace("pythonw.exe", "python.exe")
-            if sys.executable.lower().endswith("pythonw.exe")
-            else sys.executable,
+            exe,
             "-m",
             "streamlit",
             "run",
             str(ROOT / "app.py"),
             "--server.headless=true",
             f"--server.port={PORT}",
+            "--server.address=127.0.0.1",
             "--browser.gatherUsageStats=false",
         ],
         cwd=str(ROOT),

@@ -85,9 +85,26 @@ def process_running(image: str) -> bool:
             errors="ignore",
             creationflags=flags,
         )
-        return image.lower() in out.lower()
+        # tasklist 无匹配时会回 "INFO: No tasks..."，避免子串误判
+        low = out.lower()
+        if "no tasks" in low or "没有运行的任务" in out:
+            return False
+        return image.lower() in low
     except Exception:
         return False
+
+
+def codex_process_running() -> bool:
+    """Codex / ChatGPT 桌面端可能的进程名。"""
+    for name in (
+        "ChatGPT.exe",
+        "codex.exe",
+        "Codex.exe",
+        "Codex CLI.exe",
+    ):
+        if process_running(name):
+            return True
+    return False
 
 
 @dataclass
@@ -465,13 +482,51 @@ class SyncStore:
         finally:
             con.close()
 
-    def map_composer_data_names(self) -> dict[str, dict[str, Any]]:
-        """composerId -> {name, subtitle, ...} from composerData:* (Agents Rename 落点)."""
+    @staticmethod
+    def _meta_from_composer_obj(o: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "name": str(o.get("name") or "").strip(),
+            "subtitle": str(o.get("subtitle") or "").strip(),
+            "unifiedMode": str(o.get("unifiedMode") or "").strip(),
+            "lastUpdatedAt": int(o.get("lastUpdatedAt") or 0),
+            "createdAt": int(o.get("createdAt") or 0),
+            "isArchived": bool(o.get("isArchived")),
+            "workspaceIdentifier": o.get("workspaceIdentifier"),
+        }
+
+    def map_composer_data_names(
+        self, composer_ids: list[str] | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """composerId -> {name, subtitle, ...} from composerData:*.
+
+        传入 composer_ids 时只按 id 精确读取（列表页必用，避免扫 10GB+ 库）。
+        composer_ids is None 时全表扫描（仅标题修复等完整模式）。
+        """
         out: dict[str, dict[str, Any]] = {}
         if not self.db_path.is_file():
             return out
         con = self._connect(readonly=True)
         try:
+            if composer_ids is not None:
+                ids = [str(c) for c in composer_ids if c]
+                for cid in ids:
+                    key = f"composerData:{cid}"
+                    row = con.execute(
+                        "SELECT value FROM cursorDiskKV WHERE key=?", (key,)
+                    ).fetchone()
+                    if not row or row[0] is None:
+                        continue
+                    val = row[0]
+                    if isinstance(val, bytes):
+                        val = val.decode("utf-8", "ignore")
+                    try:
+                        o = json.loads(val)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(o, dict):
+                        out[cid] = self._meta_from_composer_obj(o)
+                return out
+
             rows = con.execute(
                 "SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'"
             ).fetchall()
@@ -487,20 +542,67 @@ class SyncStore:
                     continue
                 if not isinstance(o, dict):
                     continue
-                out[cid] = {
-                    "name": str(o.get("name") or "").strip(),
-                    "subtitle": str(o.get("subtitle") or "").strip(),
-                    "unifiedMode": str(o.get("unifiedMode") or "").strip(),
-                    "lastUpdatedAt": int(o.get("lastUpdatedAt") or 0),
-                    "createdAt": int(o.get("createdAt") or 0),
-                    "isArchived": bool(o.get("isArchived")),
-                    "workspaceIdentifier": o.get("workspaceIdentifier"),
-                }
+                out[cid] = self._meta_from_composer_obj(o)
         except sqlite3.Error:
             return out
         finally:
             con.close()
         return out
+
+    def db_size_bytes(self) -> int:
+        try:
+            return int(self.db_path.stat().st_size) if self.db_path.is_file() else 0
+        except OSError:
+            return 0
+
+    def vacuum_database(self, *, into: Path | None = None) -> dict[str, Any]:
+        """压缩 state.vscdb。必须在 Cursor 未运行时调用。
+
+        into: 若给定，使用 VACUUM INTO 写到新文件（适合 D 盘空间紧张时写到 C: Temp），
+        调用方再负责替换原库。未给定则原地 VACUUM（需要大约同等空闲空间）。
+        """
+        if not self.db_path.is_file():
+            return {"ok": False, "error": "database missing"}
+        if process_running("Cursor.exe"):
+            return {"ok": False, "error": "Cursor.exe is running"}
+        before = self.db_size_bytes()
+        try:
+            if into is not None:
+                into = Path(into)
+                if into.exists():
+                    into.unlink()
+                # VACUUM INTO 不支持绑定参数；路径中的单引号需翻倍转义
+                dest_sql = str(into.resolve()).replace("'", "''")
+                con = sqlite3.connect(str(self.db_path), timeout=60)
+                try:
+                    con.execute("PRAGMA busy_timeout=60000")
+                    con.execute(f"VACUUM INTO '{dest_sql}'")
+                finally:
+                    con.close()
+                after = int(into.stat().st_size) if into.is_file() else 0
+                return {
+                    "ok": True,
+                    "mode": "into",
+                    "before": before,
+                    "after": after,
+                    "path": str(into),
+                }
+            con = sqlite3.connect(str(self.db_path), timeout=60)
+            try:
+                con.execute("PRAGMA busy_timeout=60000")
+                con.execute("VACUUM")
+            finally:
+                con.close()
+            after = self.db_size_bytes()
+            return {
+                "ok": True,
+                "mode": "inplace",
+                "before": before,
+                "after": after,
+                "path": str(self.db_path),
+            }
+        except sqlite3.Error as e:
+            return {"ok": False, "error": str(e), "before": before}
 
     def set_composer_data_name(self, composer_id: str, name: str) -> bool:
         if not self.db_path.is_file():
@@ -584,16 +686,23 @@ class SyncStore:
     def hard_delete_chat(
         self, composer_id: str, *, remove_transcript: bool = False
     ) -> list[str]:
-        """Remove from Composer/Agents lists. Optionally delete agent-transcripts folder."""
+        """Remove from Composer/Agents lists. Optionally delete agent-transcripts folder.
+
+        只按已知前缀精确删除，避免 ``LIKE '%id%'`` 误伤其它键。
+        注意：``agentKv:blob:*`` 不含 composerId，无法由此回收；删完后需 VACUUM 才降文件体积。
+        """
         actions: list[str] = []
-        if self._delete_composer_header_entry(composer_id):
+        cid = str(composer_id or "").strip()
+        if not cid:
+            return actions
+        if self._delete_composer_header_entry(cid):
             actions.append("composerHeaders")
 
         items = self.get_db_json("glass.localAgentProjects.v1", []) or []
         new_items = [
             e
             for e in items
-            if not (isinstance(e, dict) and str(e.get("id")) == composer_id)
+            if not (isinstance(e, dict) and str(e.get("id")) == cid)
         ]
         if len(new_items) != len(items):
             self.set_db_json("glass.localAgentProjects.v1", new_items)
@@ -602,19 +711,50 @@ class SyncStore:
         if self.db_path.is_file():
             con = self._connect()
             try:
-                # All KV rows for this composer (bubbles / checkpoints / diffs / composerData)
-                cur = con.execute(
-                    "DELETE FROM cursorDiskKV WHERE key LIKE ?",
-                    (f"%{composer_id}%",),
-                )
-                if cur.rowcount:
-                    actions.append(f"cursorDiskKV:{cur.rowcount}")
-                cur2 = con.execute(
-                    "DELETE FROM ItemTable WHERE key LIKE ?",
-                    (f"%{composer_id}%",),
-                )
-                if cur2.rowcount:
-                    actions.append(f"ItemTable:{cur2.rowcount}")
+                deleted = 0
+                # 精确键
+                for key in (f"composerData:{cid}",):
+                    cur = con.execute(
+                        "DELETE FROM cursorDiskKV WHERE key=?", (key,)
+                    )
+                    deleted += cur.rowcount
+                # 前缀键（bubble / checkpoint / diff 等）
+                for pattern in (
+                    f"bubbleId:{cid}:%",
+                    f"checkpointId:{cid}:%",
+                    f"codeBlockDiff:{cid}:%",
+                    f"codeBlockPartialInlineDiffFates:{cid}:%",
+                    f"messageRequestContext:{cid}:%",
+                    f"inlineDiff:{cid}:%",
+                    f"composerConvHeaders:{cid}:%",
+                    f"composer.content.{cid}%",
+                ):
+                    cur = con.execute(
+                        "DELETE FROM cursorDiskKV WHERE key LIKE ?", (pattern,)
+                    )
+                    deleted += cur.rowcount
+                if deleted:
+                    actions.append(f"cursorDiskKV:{deleted}")
+                item_deleted = 0
+                for key in (
+                    f"composerData:{cid}",
+                    f"workbench.panel.composerChatViewPane.{cid}.hidden",
+                ):
+                    cur2 = con.execute(
+                        "DELETE FROM ItemTable WHERE key=?", (key,)
+                    )
+                    item_deleted += cur2.rowcount
+                # 面板/占位类：前缀固定 + 含该 composerId
+                for pattern in (
+                    f"workbench.panel.composerChatViewPane.{cid}%",
+                    f"composer.thinkTime.turnEnds%{cid}%",
+                ):
+                    cur2 = con.execute(
+                        "DELETE FROM ItemTable WHERE key LIKE ?", (pattern,)
+                    )
+                    item_deleted += cur2.rowcount
+                if item_deleted:
+                    actions.append(f"ItemTable:{item_deleted}")
                 con.commit()
             except sqlite3.Error:
                 pass
@@ -623,7 +763,7 @@ class SyncStore:
 
         if remove_transcript and self.projects_root.is_dir():
             for proj in self.projects_root.iterdir():
-                tdir = proj / "agent-transcripts" / composer_id
+                tdir = proj / "agent-transcripts" / cid
                 if tdir.is_dir():
                     shutil.rmtree(tdir, ignore_errors=True)
                     actions.append(f"transcript:{tdir}")

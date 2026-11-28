@@ -14,7 +14,13 @@ from backup import BACKUP_ROOT, backup_codex_sessions, backup_workspace_paths, l
 from chats import ChatInventory, fmt_ts
 from codex_sessions import CodexSessionStore, fmt_size, fmt_ts_any
 from cursor_workspace_store import CursorStore
-from store import SyncStore, detect_user_data, ensure_data_dir, process_running
+from store import (
+    SyncStore,
+    codex_process_running,
+    detect_user_data,
+    ensure_data_dir,
+    process_running,
+)
 from ui_theme import THEMES, inject_i18n, inject_theme
 
 st.set_page_config(
@@ -87,7 +93,7 @@ def process_status_cached(ttl_sec: float = 20.0) -> tuple[bool, bool]:
     if cache and now - cache[0] < ttl_sec:
         return cache[1], cache[2]
     c_run = process_running("Cursor.exe")
-    x_run = process_running("ChatGPT.exe") or process_running("codex.exe")
+    x_run = codex_process_running()
     st.session_state["_proc_status"] = (now, c_run, x_run)
     return c_run, x_run
 
@@ -212,8 +218,8 @@ with st.sidebar:
 # Cursor 工作台
 # =============================================================================
 if product == "cursor":
-    tab_ws, tab_chats, tab_titles, tab_help = st.tabs(
-        ["工作区", "对话", "标题", "说明"]
+    tab_ws, tab_chats, tab_titles, tab_maint, tab_help = st.tabs(
+        ["工作区", "对话", "标题", "维护", "说明"]
     )
 
     with tab_ws:
@@ -443,8 +449,8 @@ if product == "cursor":
                 help="勾选后会删 %USERPROFILE%\\.cursor\\projects\\...\\agent-transcripts\\<id>",
             )
             st.caption(
-                "硬删除：composerHeaders + composerData + bubble/checkpoint 等 KV。"
-                "轻量备份不含 bubble（体积过大）。"
+                "硬删除：composerHeaders + composerData + bubble/checkpoint 等（按前缀精确删）。"
+                "轻量备份不含 bubble。删完后文件体积不会立刻变小，需到「维护」页压缩库。"
             )
 
         records = load_chats_light()
@@ -678,6 +684,85 @@ if product == "cursor":
                 mime="text/csv",
             )
 
+    with tab_maint:
+        st.markdown(
+            '<p class="hint">压缩 <code>state.vscdb</code>：硬删只删行不回收磁盘。'
+            "必须先完全退出 Cursor。D 盘紧张时会先 VACUUM 到 C:\\Temp 再替换。</p>",
+            unsafe_allow_html=True,
+        )
+        db_bytes = store.db_size_bytes()
+        st.metric("当前 state.vscdb", f"{db_bytes / (1024**3):.2f} GB")
+        st.code(str(store.db_path), language=None)
+        c_run_now = process_running("Cursor.exe")
+        if c_run_now:
+            st.error("检测到 Cursor.exe 正在运行。请先完全退出再压缩。")
+        allow_vac = write_guard("cursor", "force_write_vacuum")
+        use_temp = st.checkbox(
+            "经 C:\\Temp 中转（D 盘空闲不足时勾选）",
+            value=True,
+            key="vacuum_via_temp",
+            help="VACUUM INTO 临时文件 → 校验 → 替换原库。原库会先改名为 .pre-vacuum 备份。",
+        )
+        if st.button(
+            "压缩数据库（VACUUM）",
+            type="primary",
+            disabled=c_run_now or not allow_vac,
+            use_container_width=True,
+        ):
+            import os
+            import shutil
+            from pathlib import Path as _P
+
+            with st.spinner("正在压缩，大库可能需要数分钟…"):
+                if use_temp:
+                    tmp = _P(os.environ.get("TEMP", r"C:\Temp")) / "state.vscdb.vacuumed"
+                    result = store.vacuum_database(into=tmp)
+                    if result.get("ok") and tmp.is_file():
+                        live = store.db_path
+                        bak = live.with_suffix(
+                            live.suffix + ".pre-vacuum"
+                        )
+                        try:
+                            # 清掉残留锁文件
+                            for side in (
+                                live.with_name(live.name + "-wal"),
+                                live.with_name(live.name + "-shm"),
+                            ):
+                                if side.exists():
+                                    side.unlink()
+                            if bak.exists():
+                                bak.unlink()
+                            live.replace(bak)
+                            shutil.copy2(tmp, live)
+                            try:
+                                tmp.unlink()
+                            except OSError:
+                                pass
+                            result["replaced"] = True
+                            result["backup"] = str(bak)
+                        except OSError as e:
+                            result = {
+                                "ok": False,
+                                "error": f"替换失败: {e}",
+                                "before": result.get("before"),
+                            }
+                else:
+                    result = store.vacuum_database()
+            if result.get("ok"):
+                before = float(result.get("before") or 0) / (1024**3)
+                after = float(result.get("after") or 0) / (1024**3)
+                st.success(
+                    f"完成：{before:.2f} GB → {after:.2f} GB"
+                    + (
+                        f"；旧库备份：`{result.get('backup')}`"
+                        if result.get("backup")
+                        else ""
+                    )
+                )
+                _bust_caches()
+            else:
+                st.error(result.get("error") or "压缩失败")
+
     with tab_help:
         st.markdown(
             f"""
@@ -692,6 +777,11 @@ if product == "cursor":
 - 归档 / 硬删 / 清工作区前自动写入 `{BACKUP_ROOT}`  
 - 含 `composerHeaders` + `composerData` + 相关 ItemTable 键  
 - **不含** `bubbleId` 正文（太大）
+
+### 维护
+
+- 对话列表改为按 id 精确读 `composerData`，避免扫整库卡死  
+- 硬删后请到「维护」页做 VACUUM，否则 `state.vscdb` 体积不降  
 
 ### 隔离
 

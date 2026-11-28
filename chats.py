@@ -182,20 +182,33 @@ def workspace_from_data_meta(meta: dict[str, Any] | None) -> str:
 
 
 def decode_project_slug(slug: str) -> str:
-    """把 Cursor projects 目录名尽量还原成路径，如 d-Document-front → d:\\Document\\front。"""
+    """把 Cursor projects 目录名尽量还原成路径。
+
+    例：``d-Document-01programming-Python`` → ``d:\\Document\\01programming\\Python``。
+    不会把所有 ``-`` 无脑换成 ``\\``：按分段尝试，选磁盘上真实存在的最长匹配。
+    """
     s = (slug or "").strip()
     if not s or s.startswith("."):
         return ""
     if s == "empty-window":
         return "(空窗口)"
-    if len(s) >= 3 and s[1] == "-" and s[0].isalpha():
-        candidate = f"{s[0]}:\\{s[2:].replace('-', '\\')}"
-        # 只有磁盘上真有这个目录才采用，避免把 workspace.json 等 slug 解错
+    if len(s) < 3 or s[1] != "-" or not s[0].isalpha():
+        return ""
+    drive = s[0]
+    parts = s[2:].split("-")
+    if not parts:
+        return ""
+    # 从「尽量多分段」到「少分段（后段保留连字符）」尝试
+    for k in range(len(parts), 0, -1):
+        left = parts[: k - 1]
+        right = "-".join(parts[k - 1 :])
+        segs = [*left, right] if right else left
+        candidate = f"{drive}:\\" + "\\".join(segs)
         try:
             if Path(candidate).exists():
                 return candidate
         except OSError:
-            pass
+            continue
     return ""
 
 
@@ -235,9 +248,18 @@ class ChatInventory:
         composers = headers_list
         allow = self.allowlist()
         overrides = self.title_overrides()
-        data_map = self.store.map_composer_data_names()
         # 轻量模式也建 transcript 索引（只扫目录、不读正文），用来恢复项目归属
         tx_index = build_transcript_index(self.store.projects_root)
+        header_ids = [
+            str(e.get("composerId") or "")
+            for e in composers
+            if isinstance(e, dict) and e.get("composerId")
+        ]
+        # 列表页只按 headers 里的 id 精确读 composerData，禁止全表扫 10GB+ 库
+        if light:
+            data_map = self.store.map_composer_data_names(composer_ids=header_ids)
+        else:
+            data_map = self.store.map_composer_data_names()
         out: list[ChatRecord] = []
         seen_ids: set[str] = set()
 
@@ -297,47 +319,48 @@ class ChatInventory:
             )
             out.append(rec)
 
-        # Headers 往往不全：Cursor 工作区里能看到的对话，很多只在 composerData 里
-        for cid, meta in data_map.items():
-            if cid in seen_ids:
-                continue
-            hit = tx_index.get(cid)
-            proj = hit[0] if hit else ""
-            tpath = hit[1] if hit else ""
-            data_name = str(meta.get("name") or "").strip()
-            wp = workspace_from_data_meta(meta) or decode_project_slug(proj)
-            # 跳过完全空壳（无标题、无路径、无 transcript）——避免再次灌满「未绑定」
-            if not data_name and not wp and not tpath:
-                continue
-            seen_ids.add(cid)
-            first = ""
-            if not light and tpath:
-                first = extract_first_user_text(Path(tpath))
-            suggested = clean_title(first) if first else (data_name or "(untitled)")
-            override = overrides.get(cid, "")
-            official = data_name
-            out.append(
-                ChatRecord(
-                    composer_id=cid,
-                    cursor_name=official or "(no header)",
-                    suggested_title=override or official or suggested,
-                    subtitle=str(meta.get("subtitle") or ""),
-                    unified_mode=str(meta.get("unifiedMode") or ""),
-                    last_updated=int(
-                        meta.get("lastUpdatedAt") or meta.get("createdAt") or 0
-                    ),
-                    created_at=int(meta.get("createdAt") or 0),
-                    is_archived=bool(meta.get("isArchived")),
-                    workspace_path=wp,
-                    project_slug=proj,
-                    transcript_path=tpath,
-                    first_user_preview=clean_title(first, 80) if first else "",
-                    has_official_name=bool(official),
-                    title_quality=score_title(official) if official else "missing",
-                    allow_sync=bool(allow.get(cid, False)),
-                    override_title=override,
+        # Headers 往往不全：仅完整模式才扫全量 composerData 补洞（light 禁止）
+        if not light:
+            for cid, meta in data_map.items():
+                if cid in seen_ids:
+                    continue
+                hit = tx_index.get(cid)
+                proj = hit[0] if hit else ""
+                tpath = hit[1] if hit else ""
+                data_name = str(meta.get("name") or "").strip()
+                wp = workspace_from_data_meta(meta) or decode_project_slug(proj)
+                # 跳过完全空壳（无标题、无路径、无 transcript）——避免再次灌满「未绑定」
+                if not data_name and not wp and not tpath:
+                    continue
+                seen_ids.add(cid)
+                first = ""
+                if tpath:
+                    first = extract_first_user_text(Path(tpath))
+                suggested = clean_title(first) if first else (data_name or "(untitled)")
+                override = overrides.get(cid, "")
+                official = data_name
+                out.append(
+                    ChatRecord(
+                        composer_id=cid,
+                        cursor_name=official or "(no header)",
+                        suggested_title=override or official or suggested,
+                        subtitle=str(meta.get("subtitle") or ""),
+                        unified_mode=str(meta.get("unifiedMode") or ""),
+                        last_updated=int(
+                            meta.get("lastUpdatedAt") or meta.get("createdAt") or 0
+                        ),
+                        created_at=int(meta.get("createdAt") or 0),
+                        is_archived=bool(meta.get("isArchived")),
+                        workspace_path=wp,
+                        project_slug=proj,
+                        transcript_path=tpath,
+                        first_user_preview=clean_title(first, 80) if first else "",
+                        has_official_name=bool(official),
+                        title_quality=score_title(official) if official else "missing",
+                        allow_sync=bool(allow.get(cid, False)),
+                        override_title=override,
+                    )
                 )
-            )
 
         # transcript 有、但 headers/composerData 都没有的（仅完整模式补预览）
         if not light:

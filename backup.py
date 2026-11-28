@@ -29,14 +29,8 @@ def _rotate() -> None:
         reverse=True,
     )
     for old in dirs[MAX_BACKUPS:]:
-        for f in old.rglob("*"):
-            if f.is_file():
-                try:
-                    f.unlink()
-                except OSError:
-                    pass
         try:
-            old.rmdir()
+            shutil.rmtree(old, ignore_errors=True)
         except OSError:
             pass
 
