@@ -112,40 +112,45 @@ def write_guard(target: str, widget_key: str) -> bool:
 # ---------- shell ----------
 c_run, x_run = process_status_cached()
 theme = THEMES[product]
-top_l, top_r = st.columns([3.2, 1.5])
-with top_l:
-    st.markdown(
-        f'<div class="brand-kicker">◇ Dual Agent Desk · {theme["word"]}</div>',
-        unsafe_allow_html=True,
-    )
-    title = "Cursor 工作台" if product == "cursor" else "Codex 工作台"
-    st.markdown(f'<p class="brand-title">{title}</p>', unsafe_allow_html=True)
-    if product == "cursor":
-        hint = "只动 Cursor 用户数据：工作区缓存、对话归档/硬删、补标题。不碰 Codex 会话。"
-    else:
-        hint = "只动 ~/.codex：会话归档/硬删、Keep-in-sync、MCP。不碰 Cursor 对话库。"
-    st.markdown(f'<p class="hint">{hint}</p>', unsafe_allow_html=True)
-with top_r:
-    pills = []
-    if product == "cursor":
-        pills.append(
-            f'<span class="status-pill {"pill-on" if c_run else "pill-off"}">Cursor {"运行中" if c_run else "未开"}</span>'
-        )
-        if store.headers_use_table():
-            pills.append('<span class="status-pill pill-on">对话列表：新表</span>')
-        path_html = f"用户数据目录<br><code>{store.cursor_user_data}</code>"
-    else:
-        pills.append(
-            f'<span class="status-pill {"pill-on" if x_run else "pill-off"}">Codex {"运行中" if x_run else "未开"}</span>'
-        )
-        if store.ok():
-            pills.append('<span class="status-pill pill-on">全局状态：可读</span>')
-        path_html = f"Codex 主目录<br><code>{store.codex_home}</code>"
-    st.markdown(
-        f'<div class="hero-card">{"".join(pills)}'
-        f'<div class="hint" style="margin:0.55rem 0 0">{path_html}</div></div>',
-        unsafe_allow_html=True,
-    )
+
+if product == "cursor":
+    hint = "只动 Cursor 用户数据：工作区缓存、对话归档/硬删、补标题。不碰 Codex 会话。"
+    active_path_label = "用户数据"
+    active_path = store.cursor_user_data
+    pills = [
+        f'<span class="status-pill {"pill-on" if c_run else "pill-off"}">Cursor {"运行中" if c_run else "未开"}</span>',
+        f'<span class="status-pill {"pill-on" if x_run else "pill-off"}">Codex {"运行中" if x_run else "未开"}</span>',
+    ]
+    if store.headers_use_table():
+        pills.append('<span class="status-pill pill-on">对话列表：新表</span>')
+else:
+    hint = "只动 ~/.codex：会话归档/硬删、Keep-in-sync、MCP。不碰 Cursor 对话库。"
+    active_path_label = "Codex 主目录"
+    active_path = store.codex_home
+    pills = [
+        f'<span class="status-pill {"pill-on" if x_run else "pill-off"}">Codex {"运行中" if x_run else "未开"}</span>',
+        f'<span class="status-pill {"pill-on" if c_run else "pill-off"}">Cursor {"运行中" if c_run else "未开"}</span>',
+    ]
+    if store.ok():
+        pills.append('<span class="status-pill pill-on">全局状态：可读</span>')
+
+brand_word = "Cursor" if product == "cursor" else "Codex"
+st.markdown(
+    f"""
+<div class="hero-shell">
+  <div class="hero-top">
+    <div class="hero-copy">
+      <div class="brand-kicker">◇ Dual Agent Desk</div>
+      <p class="brand-title">{brand_word} <span>工作台</span></p>
+      <p class="hint" style="margin:0">{hint}</p>
+    </div>
+    <div class="hero-status">{"".join(pills)}</div>
+  </div>
+  <div class="hero-path">{active_path_label}<br><code>{active_path}</code></div>
+</div>
+""",
+    unsafe_allow_html=True,
+)
 
 picked = st.radio(
     "工作台",
@@ -159,7 +164,7 @@ if str(st.query_params.get("app", "")) != picked:
     st.query_params["app"] = picked
 
 st.markdown(
-    f'<p class="split-note">{theme["sub"]} · 两边数据隔离，操作不会串台</p>',
+    f'<p class="split-note">{theme["sub"]} · 两边数据隔离，操作不会串台 · 左侧可同时查看两边路径</p>',
     unsafe_allow_html=True,
 )
 
@@ -170,22 +175,44 @@ if product == "codex" and not cx_store.ok():
     st.error(f"找不到 Codex 主目录：`{store.codex_home}`")
     st.stop()
 
+
+def _path_card(name: str, rows: list[tuple[str, object]], *, active: bool) -> str:
+    badge = '<span class="path-badge">当前</span>' if active else ""
+    body = "".join(
+        f'<div class="path-row"><strong>{label}</strong><code>{value}</code></div>'
+        for label, value in rows
+    )
+    cls = "path-card active" if active else "path-card"
+    return f'<div class="{cls}"><div class="path-label">{name}{badge}</div>{body}</div>'
+
+
 with st.sidebar:
-    st.markdown(f"### {theme['word']} 路径")
-    if product == "cursor":
-        st.code(
-            f"Cursor 主目录\n{store.cursor_home}\n\n"
-            f"用户数据\n{store.cursor_user_data}\n\n"
-            f"数据库\n{store.db_path}",
-            language=None,
-        )
-    else:
-        st.code(
-            f"Codex 主目录\n{store.codex_home}\n\n"
-            f"全局状态\n{store.global_state_path}\n\n"
-            f"配置\n{store.config_toml}",
-            language=None,
-        )
+    st.markdown("### 路径总览")
+    st.caption("两边路径始终可见；高亮的是当前工作台。")
+    st.markdown(
+        _path_card(
+            "Cursor",
+            [
+                ("主目录", store.cursor_home),
+                ("用户数据", store.cursor_user_data),
+                ("数据库", store.db_path),
+            ],
+            active=product == "cursor",
+        ),
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        _path_card(
+            "Codex",
+            [
+                ("主目录", store.codex_home),
+                ("全局状态", store.global_state_path),
+                ("配置", store.config_toml),
+            ],
+            active=product == "codex",
+        ),
+        unsafe_allow_html=True,
+    )
     st.markdown("### 备份")
     st.caption(f"目录：`{BACKUP_ROOT}`")
     recent = list_recent_backups(8)
@@ -232,7 +259,7 @@ if product == "cursor":
         else:
             allow_write = write_guard("cursor", "force_write_ws")
 
-            f1, f2, f3, f4 = st.columns([2.0, 1.0, 1.0, 0.9])
+            f1, f2, f3, f4 = st.columns([2.2, 1.0, 1.0, 0.85])
             with f1:
                 q_ws = st.text_input(
                     "筛选",
@@ -293,7 +320,7 @@ if product == "cursor":
             m3.metric("repo", sum(1 for i in items if i.kind == "repo"))
 
             view_items = items[:300]
-            s1, s2, s3 = st.columns([1, 1, 3])
+            s1, s2, s3 = st.columns([1, 1, 3.2])
             with s1:
                 if st.button("全选", key="ws_select_all", use_container_width=True):
                     st.session_state["ws_table"] = {
@@ -311,7 +338,7 @@ if product == "cursor":
                     }
                     st.rerun()
             with s3:
-                st.caption("可用「全选 / 取消全选」，或点表格左侧逐行勾选。")
+                st.caption("点表格左侧勾选，或用全选 / 取消全选。")
 
             rows = []
             for item in view_items:
@@ -417,7 +444,7 @@ if product == "cursor":
         )
         allow_write = write_guard("cursor", "force_write_chats")
 
-        controls = st.columns([1, 1.05, 1.05, 0.95, 1.2])
+        controls = st.columns([0.9, 1.0, 1.1, 0.95, 1.4])
         with controls[0]:
             if st.button("刷新", key="chat_refresh", use_container_width=True):
                 _bust_caches()
@@ -804,7 +831,7 @@ else:
         )
         allow_write = write_guard("codex", "force_write_codex_sess")
 
-        controls = st.columns([1, 1.05, 1.05, 0.95, 1.2])
+        controls = st.columns([0.9, 1.0, 1.0, 0.95, 1.4])
         with controls[0]:
             if st.button("刷新", key="cx_refresh", use_container_width=True):
                 _bust_caches()

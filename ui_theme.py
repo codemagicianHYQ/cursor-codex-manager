@@ -116,9 +116,9 @@ def inject_theme(product: str) -> None:
   }}
 
   .block-container {{
-    padding-top: 2.4rem !important;
-    padding-bottom: 2.6rem;
-    max-width: 1180px;
+    padding-top: 1.55rem !important;
+    padding-bottom: 2.4rem;
+    max-width: 1120px;
     position: relative;
     z-index: 1;
   }}
@@ -223,50 +223,86 @@ def inject_theme(product: str) -> None:
     display: inline-flex;
     align-items: center;
     gap: .4rem;
-    font-size: .72rem;
-    letter-spacing: .16em;
+    font-size: .7rem;
+    letter-spacing: .14em;
     text-transform: uppercase;
     color: var(--accent);
     font-weight: 700;
-    margin-bottom: .25rem;
+    margin-bottom: .2rem;
   }}
   .brand-title {{
-    font-size: 1.85rem;
+    font-size: 1.55rem;
     font-weight: 760;
-    letter-spacing: -0.045em;
-    line-height: 1.15;
-    margin: 0 0 .35rem;
-    background: linear-gradient(120deg, #fff 10%, var(--accent) 78%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
+    letter-spacing: -0.04em;
+    line-height: 1.2;
+    margin: 0 0 .3rem;
+    color: var(--ink);
   }}
-  .hero-card {{
+  .brand-title span {{
+    color: var(--accent);
+  }}
+  .hero-shell {{
     border: 1px solid var(--line);
-    background:
-      linear-gradient(160deg, color-mix(in srgb, var(--accent) 14%, transparent), rgba(16,24,42,.92));
-    border-radius: 16px;
-    padding: 0.95rem 1.1rem;
-    margin-bottom: 0.75rem;
-    box-shadow: 0 16px 40px rgba(0,0,0,.2), inset 0 1px 0 rgba(255,255,255,.05);
-    backdrop-filter: blur(10px);
+    background: linear-gradient(165deg, rgba(255,255,255,.035), rgba(16,24,42,.55));
+    border-radius: 18px;
+    padding: 1rem 1.15rem .95rem;
+    margin: 0 0 .85rem;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.04);
+  }}
+  .hero-top {{
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }}
+  .hero-copy {{
+    flex: 1 1 280px;
+    min-width: 0;
+  }}
+  .hero-status {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem;
+    justify-content: flex-end;
+    align-content: flex-start;
+    max-width: 360px;
+  }}
+  .hero-path {{
+    margin-top: .7rem;
+    padding-top: .65rem;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: .82rem;
+    line-height: 1.45;
+  }}
+  .hero-path code {{
+    display: inline-block;
+    margin-top: .15rem;
+    padding: .12rem .45rem;
+    border-radius: 7px;
+    background: rgba(7,11,22,.55);
+    border: 1px solid var(--line);
+    color: var(--accent);
+    font-size: .78rem;
+    word-break: break-all;
   }}
   .status-pill {{
     display: inline-flex;
     align-items: center;
     gap: .35rem;
-    padding: 0.18rem 0.62rem;
+    padding: 0.22rem 0.65rem;
     border-radius: 999px;
-    font-size: 0.76rem;
+    font-size: 0.74rem;
     font-weight: 650;
-    margin: 0 .28rem .28rem 0;
     border: 1px solid var(--line);
     background: rgba(16,24,42,.75);
+    white-space: nowrap;
   }}
   .status-pill::before {{
     content: "";
-    width: .46rem;
-    height: .46rem;
+    width: .42rem;
+    height: .42rem;
     border-radius: 50%;
     background: var(--muted);
     box-shadow: 0 0 0 3px rgba(147,160,192,.12);
@@ -281,6 +317,61 @@ def inject_theme(product: str) -> None:
   @keyframes pulse {{
     0%, 100% {{ opacity: 1; }}
     50% {{ opacity: .45; }}
+  }}
+
+  .path-card {{
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: .65rem .75rem;
+    margin: 0 0 .55rem;
+    background: rgba(16,24,42,.72);
+  }}
+  .path-card.active {{
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+    background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 10%, transparent), rgba(16,24,42,.85));
+  }}
+  .path-card .path-label {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    font-size: .78rem;
+    font-weight: 720;
+    color: var(--ink);
+    margin-bottom: .35rem;
+  }}
+  .path-card .path-badge {{
+    font-size: .66rem;
+    font-weight: 700;
+    letter-spacing: .04em;
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+    border-radius: 999px;
+    padding: .08rem .42rem;
+  }}
+  .path-card .path-row {{
+    margin: 0 0 .28rem;
+    font-size: .72rem;
+    color: var(--muted);
+    line-height: 1.35;
+  }}
+  .path-card .path-row strong {{
+    display: block;
+    color: #b8c3e0;
+    font-weight: 600;
+    margin-bottom: .08rem;
+  }}
+  .path-card code {{
+    display: block;
+    white-space: pre-wrap;
+    word-break: break-all;
+    font-size: .68rem !important;
+    line-height: 1.35;
+    color: var(--ink) !important;
+    background: transparent !important;
+    border: none !important;
+    padding: 0 !important;
   }}
 
   [data-testid="stSidebar"] {{
@@ -354,16 +445,17 @@ def inject_theme(product: str) -> None:
   /* 产品切换：胶囊单选 */
   div[role="radiogroup"] {{
     display: flex !important;
-    gap: .35rem;
-    padding: .28rem;
+    gap: .3rem;
+    padding: .22rem;
     width: fit-content;
+    margin: .55rem 0 .15rem !important;
     background: rgba(255,255,255,.04);
     border: 1px solid var(--line);
     border-radius: 999px;
     box-shadow: inset 0 1px 0 rgba(255,255,255,.04);
   }}
   div[role="radiogroup"] label {{
-    padding: .42rem 1.05rem !important;
+    padding: .38rem .95rem !important;
     border-radius: 999px !important;
     color: var(--muted) !important;
     font-weight: 700 !important;
@@ -384,11 +476,13 @@ def inject_theme(product: str) -> None:
     font-size: .86rem;
   }}
   .split-note {{
-    border-left: 3px solid var(--accent);
-    padding: .15rem 0 .15rem .75rem;
     color: var(--muted);
-    font-size: .86rem;
-    margin: 0 0 .9rem;
+    font-size: .8rem;
+    margin: .15rem 0 .75rem;
+  }}
+
+  .stTabs [data-baseweb="tab-panel"] {{
+    padding-top: .75rem !important;
   }}
 </style>
 """,
