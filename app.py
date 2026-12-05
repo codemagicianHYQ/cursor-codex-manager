@@ -10,7 +10,13 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from backup import BACKUP_ROOT, backup_codex_sessions, backup_workspace_paths, list_recent_backups
+from backup import (
+    BACKUP_ROOT,
+    backup_chats,
+    backup_codex_sessions,
+    backup_workspace_paths,
+    list_recent_backups,
+)
 from chats import ChatInventory, fmt_ts
 from codex_sessions import CodexSessionStore, fmt_size, fmt_ts_any
 from cursor_workspace_store import CursorStore
@@ -20,8 +26,16 @@ from store import (
     detect_user_data,
     ensure_data_dir,
     process_running,
+    quit_codex,
+    quit_cursor,
 )
 from ui_theme import THEMES, inject_i18n, inject_theme
+from workspace_ops import (
+    CursorWorkspaceOps,
+    list_codex_projects,
+    migrate_cursor_chats,
+    rebind_codex_session_cwd,
+)
 
 st.set_page_config(
     page_title="Cursor / Codex 管理器",
@@ -45,8 +59,12 @@ ws_store = CursorStore(Path(detect_user_data()))
 cx_store = CodexSessionStore(store.codex_home)
 
 
+ws_ops = CursorWorkspaceOps(store)
+
+
 def _bust_caches() -> None:
     st.session_state.pop("cache_ws_items", None)
+    st.session_state.pop("cache_ws_identities", None)
     st.session_state.pop("cache_chat_light", None)
     st.session_state.pop("cache_codex_sessions", None)
     st.session_state.pop("title_records", None)
@@ -56,6 +74,12 @@ def load_workspaces(*, force: bool = False):
     if force or "cache_ws_items" not in st.session_state:
         st.session_state.cache_ws_items = ws_store.list_workspaces()
     return st.session_state.cache_ws_items
+
+
+def load_identities(*, force: bool = False):
+    if force or "cache_ws_identities" not in st.session_state:
+        st.session_state.cache_ws_identities = ws_ops.list_identities()
+    return st.session_state.cache_ws_identities
 
 
 def load_chats_light(*, force: bool = False):
@@ -68,6 +92,16 @@ def load_codex_sessions(*, force: bool = False):
     if force or "cache_codex_sessions" not in st.session_state:
         st.session_state.cache_codex_sessions = cx_store.list_sessions()
     return st.session_state.cache_codex_sessions
+
+
+KIND_CN = {
+    "folder": "文件夹",
+    "code-workspace": "工作区文件",
+    "untitled": "Untitled",
+    "remote": "远程",
+    "empty": "空窗口",
+    "orphan": "孤儿",
+}
 
 
 def header_id_set() -> set[str]:
@@ -98,6 +132,20 @@ def process_status_cached(ttl_sec: float = 20.0) -> tuple[bool, bool]:
     return c_run, x_run
 
 
+def refresh_process_status() -> tuple[bool, bool]:
+    st.session_state.pop("_proc_status", None)
+    return process_status_cached(ttl_sec=0)
+
+
+def run_quit(target: str, *, force: bool) -> dict:
+    with st.spinner(
+        f"正在退出 {'Cursor' if target == 'cursor' else 'Codex / ChatGPT'}…"
+    ):
+        res = quit_cursor(force=force) if target == "cursor" else quit_codex(force=force)
+    refresh_process_status()
+    return res
+
+
 def write_guard(target: str, widget_key: str) -> bool:
     """target: cursor | codex"""
     c_run, x_run = process_status_cached()
@@ -105,8 +153,35 @@ def write_guard(target: str, widget_key: str) -> bool:
     name = "Cursor" if target == "cursor" else "Codex"
     if not running:
         return True
-    st.warning(f"{name} 正在运行：写入可能被内存覆盖。建议先完全退出 {name}。")
-    return st.checkbox("仍要写入（我已知晓风险）", value=False, key=widget_key)
+    st.warning(f"{name} 正在运行：写入可能被内存覆盖。可先一键退出再操作。")
+    force = st.checkbox(
+        "强制结束（未保存可能丢失）",
+        value=False,
+        key=f"{widget_key}_force_quit",
+    )
+    q1, q2 = st.columns([1.3, 2.3])
+    with q1:
+        if st.button(
+            f"退出 {name}",
+            type="primary",
+            use_container_width=True,
+            key=f"{widget_key}_quit_btn",
+        ):
+            res = run_quit(target, force=force)
+            if res.get("ok"):
+                st.success(f"{name} 已退出，可继续操作")
+            else:
+                st.error(
+                    "未能完全退出："
+                    + ", ".join(res.get("still_running") or [])
+                )
+            time.sleep(0.35)
+            st.rerun()
+    with q2:
+        return st.checkbox(
+            "仍要写入（我已知晓风险）", value=False, key=widget_key
+        )
+    return False
 
 
 # ---------- shell ----------
@@ -213,6 +288,36 @@ with st.sidebar:
         ),
         unsafe_allow_html=True,
     )
+    st.markdown("### 一键退出")
+    st.caption("迁移/删除前可在此关掉对应软件，免手动关窗口。")
+    side_force = st.checkbox("强制结束", value=False, key="sidebar_quit_force")
+    sq1, sq2 = st.columns(2)
+    with sq1:
+        if st.button(
+            "退出 Cursor",
+            use_container_width=True,
+            disabled=not c_run,
+            key="sidebar_quit_cursor",
+        ):
+            res = run_quit("cursor", force=side_force)
+            st.toast("Cursor 已退出" if res.get("ok") else "Cursor 未完全退出")
+            time.sleep(0.3)
+            st.rerun()
+    with sq2:
+        if st.button(
+            "退出 Codex",
+            use_container_width=True,
+            disabled=not x_run,
+            key="sidebar_quit_codex",
+        ):
+            res = run_quit("codex", force=side_force)
+            st.toast("Codex 已退出" if res.get("ok") else "Codex 未完全退出")
+            time.sleep(0.3)
+            st.rerun()
+    if st.button("刷新运行状态", use_container_width=True, key="sidebar_refresh_proc"):
+        refresh_process_status()
+        st.rerun()
+
     st.markdown("### 备份")
     st.caption(f"目录：`{BACKUP_ROOT}`")
     recent = list_recent_backups(8)
@@ -251,191 +356,378 @@ if product == "cursor":
 
     with tab_ws:
         st.markdown(
-            '<p class="hint">普通删除：清列表/缓存。硬删除：再清该工作区关联对话与 ~/.cursor 旁路缓存。<b>从不删磁盘源码</b>。</p>',
+            '<p class="hint">身份 = Cursor 用来挂对话的身份证（文件夹 / .code-workspace / Untitled）。'
+            "迁移只改绑定，不复制正文；清理不删磁盘源码。</p>",
             unsafe_allow_html=True,
         )
-        if not ws_store.ok():
-            st.error(f"找不到 state.vscdb：`{ws_store.db_path}`")
-        else:
-            allow_write = write_guard("cursor", "force_write_ws")
+        sub_id, sub_mig, sub_clean = st.tabs(["身份清单", "迁移 / 合并", "清理"])
 
-            f1, f2, f3, f4 = st.columns([2.2, 1.0, 1.0, 0.85])
-            with f1:
-                q_ws = st.text_input(
-                    "筛选",
-                    key="ws_list_filter",
-                    placeholder="路径 / 名称",
-                    label_visibility="collapsed",
-                )
-            with f2:
-                only_ghost = st.checkbox("只看幽灵", value=False)
-            with f3:
-                ws_hard = st.toggle("硬删除", value=False, key="ws_hard_toggle")
-            with f4:
-                if st.button("刷新", key="ws_refresh", use_container_width=True):
-                    _bust_caches()
-                    st.rerun()
-
-            ws_del_tx = False
-            ws_del_sidecar = True
-            if ws_hard:
-                st.markdown(
-                    '<div class="danger-banner">硬删除只清 Cursor 侧数据，不会动项目源码，也不会动 Codex 会话。</div>',
-                    unsafe_allow_html=True,
-                )
-                h1, h2 = st.columns(2)
-                with h1:
-                    ws_del_tx = st.checkbox(
-                        "同时删除 agent-transcripts",
-                        value=True,
-                        key="ws_hard_del_transcript",
-                        help="硬删关联对话时，一并删 %USERPROFILE%\\.cursor\\projects\\...\\agent-transcripts",
+        with sub_id:
+            if not ws_store.ok():
+                st.error(f"找不到 state.vscdb：`{ws_store.db_path}`")
+            else:
+                c1, c2, c3 = st.columns([2.4, 1.1, 0.9])
+                with c1:
+                    q_id = st.text_input(
+                        "筛选身份",
+                        key="ws_id_filter",
+                        placeholder="名称 / 路径 / workspaceId",
+                        label_visibility="collapsed",
                     )
-                with h2:
-                    ws_del_sidecar = st.checkbox(
-                        "删除 .cursor/projects 旁路目录",
-                        value=True,
-                        key="ws_hard_del_sidecar",
-                        help="删掉映射到该路径的 ~/.cursor/projects/<slug> 等缓存目录（不是你的项目源码）",
+                with c2:
+                    kind_f = st.selectbox(
+                        "类型",
+                        ["全部", "文件夹", "工作区文件", "Untitled", "远程", "空窗口", "孤儿"],
+                        key="ws_id_kind",
+                        label_visibility="collapsed",
                     )
-                st.caption(
-                    "硬删除：列表 + workspaceStorage + 绑定该路径的对话(headers/Data/bubble) "
-                    "+ 可选 transcript / .cursor 旁路。项目盘符下的源码文件夹不会动。"
+                with c3:
+                    if st.button("刷新", key="ws_id_refresh", use_container_width=True):
+                        _bust_caches()
+                        st.rerun()
+
+                identities = list(load_identities())
+                kind_map = {
+                    "文件夹": "folder",
+                    "工作区文件": "code-workspace",
+                    "Untitled": "untitled",
+                    "远程": "remote",
+                    "空窗口": "empty",
+                    "孤儿": "orphan",
+                }
+                if kind_f != "全部":
+                    identities = [i for i in identities if i.kind == kind_map.get(kind_f)]
+                if q_id.strip():
+                    ql = q_id.strip().lower()
+                    identities = [
+                        i
+                        for i in identities
+                        if ql in i.display_name.lower()
+                        or ql in (i.location or "").lower()
+                        or ql in i.workspace_id.lower()
+                    ]
+
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("身份", len(identities))
+                m2.metric("有对话", sum(1 for i in identities if i.chat_count))
+                m3.metric(
+                    "工作区文件",
+                    sum(1 for i in identities if i.kind == "code-workspace"),
                 )
+                m4.metric("文件夹", sum(1 for i in identities if i.kind == "folder"))
 
-            items = list(load_workspaces())
-            if q_ws.strip():
-                ql = q_ws.strip().lower()
-                items = [
-                    i
-                    for i in items
-                    if ql in i.path.lower() or ql in i.display_name.lower()
-                ]
-            if only_ghost:
-                items = [i for i in items if not i.exists]
-
-            m1, m2, m3 = st.columns(3)
-            m1.metric("可见", len(items))
-            m2.metric("幽灵", sum(1 for i in items if not i.exists))
-            m3.metric("repo", sum(1 for i in items if i.kind == "repo"))
-
-            view_items = items[:300]
-            s1, s2, s3 = st.columns([1, 1, 3.2])
-            with s1:
-                if st.button("全选", key="ws_select_all", use_container_width=True):
-                    st.session_state["ws_table"] = {
-                        "selection": {
-                            "rows": list(range(len(view_items))),
-                            "columns": [],
-                            "cells": [],
+                rows = []
+                for it in identities[:400]:
+                    rows.append(
+                        {
+                            "类型": KIND_CN.get(it.kind, it.kind),
+                            "名称": it.display_name,
+                            "对话数": it.chat_count,
+                            "位置": it.location or "-",
+                            "存在": "是" if it.exists else "否",
+                            "workspaceId": it.workspace_id,
+                            "示例": " · ".join(it.sample_titles) if it.sample_titles else "-",
                         }
-                    }
-                    st.rerun()
-            with s2:
-                if st.button("取消全选", key="ws_select_none", use_container_width=True):
-                    st.session_state["ws_table"] = {
-                        "selection": {"rows": [], "columns": [], "cells": []}
-                    }
-                    st.rerun()
-            with s3:
-                st.caption("点表格左侧勾选，或用全选 / 取消全选。")
-
-            rows = []
-            for item in view_items:
-                rows.append(
-                    {
-                        "名称": item.display_name,
-                        "状态": "幽灵"
-                        if not item.exists
-                        else ("repo" if item.kind == "repo" else "本地"),
-                        "路径": item.path,
-                        "来源": ", ".join(item.sources),
-                    }
-                )
-            df = pd.DataFrame(rows)
-            event = st.dataframe(
-                df,
-                width="stretch",
-                hide_index=True,
-                height=min(520, 48 + 35 * max(len(df), 1)),
-                on_select="rerun",
-                selection_mode="multi-row",
-                key="ws_table",
-                column_config={
-                    "名称": st.column_config.TextColumn(width="medium"),
-                    "状态": st.column_config.TextColumn(width="small"),
-                    "路径": st.column_config.TextColumn(width="large"),
-                    "来源": st.column_config.TextColumn(width="medium"),
-                },
-            )
-            sel_idx = list(event.selection.rows) if event and event.selection else []
-            a1, a2 = st.columns([1.3, 2.7])
-            del_label = (
-                f"硬删除选中 ({len(sel_idx)})" if ws_hard else f"删除选中 ({len(sel_idx)})"
-            )
-            with a1:
-                do_del = st.button(
-                    del_label,
-                    type="primary",
-                    disabled=not sel_idx or not allow_write,
-                    use_container_width=True,
-                    key="ws_batch_del",
-                )
-            with a2:
-                st.caption(
-                    "远程 SSH/WSL 也可清。硬删只清 Cursor 侧数据，不删磁盘源码。"
-                    if ws_hard
-                    else "普通删除：只清列表/workspaceStorage 缓存，不删磁盘源码。"
-                )
-            if do_del and allow_write:
-                from cursor_workspace_store import normalize_path_key
-
-                paths = [view_items[i].path for i in sel_idx if 0 <= i < len(view_items)]
-                reason = "workspace-hard-remove" if ws_hard else "workspace-remove"
-                bak = backup_workspace_paths(store, paths, reason=reason)
-                total_chats = 0
-                sidecar_n = 0
-                if ws_hard:
-                    from backup import backup_chats
-
-                    chat_recs = load_chats_light()
-                    for p in paths:
-                        pn = normalize_path_key(p)
-                        ids = [
-                            r.composer_id
-                            for r in chat_recs
-                            if r.composer_id
-                            and normalize_path_key(r.workspace_path or "") == pn
-                        ]
-                        ids = list(dict.fromkeys(ids))
-                        if ids:
-                            backup_chats(
-                                store, ids, reason="workspace-hard-remove-chats"
-                            )
-                        info = ws_store.hard_remove_workspace(
-                            p,
-                            sync_store=store,
-                            chat_ids=ids,
-                            remove_transcripts=ws_del_tx,
-                            remove_cursor_sidecar=ws_del_sidecar,
-                        )
-                        total_chats += int(info.get("chats") or 0)
-                        sidecar_n += len(info.get("sidecar_dirs") or [])
-                else:
-                    for p in paths:
-                        ws_store.remove_workspace(p)
-                _bust_caches()
-                if ws_hard:
-                    msg = (
-                        f"已硬删除 {len(paths)} 个工作区缓存 · 关联对话 {total_chats} · "
-                        f"旁路目录 {sidecar_n} · 请退出并重开 Cursor"
                     )
-                else:
-                    msg = f"已移除 {len(paths)} 条 · 请退出并重开 Cursor"
-                if bak:
-                    msg += f" · 备份 `{bak.name}`"
-                st.success(msg)
-                st.rerun()
+                st.dataframe(
+                    pd.DataFrame(rows),
+                    width="stretch",
+                    hide_index=True,
+                    height=min(560, 48 + 34 * max(len(rows), 1)),
+                    column_config={
+                        "类型": st.column_config.TextColumn(width="small"),
+                        "名称": st.column_config.TextColumn(width="medium"),
+                        "对话数": st.column_config.NumberColumn(width="small"),
+                        "位置": st.column_config.TextColumn(width="large"),
+                        "workspaceId": st.column_config.TextColumn(width="medium"),
+                        "示例": st.column_config.TextColumn(width="large"),
+                    },
+                )
+
+        with sub_mig:
+            st.markdown(
+                '<p class="panel-title">把对话改绑到另一个工作区身份</p>'
+                '<p class="hint">「迁移」与「合并」都是改 workspaceId / workspaceIdentifier；'
+                "目标侧会把选中对话加入已打开列表。建议先退出 Cursor 再写。</p>",
+                unsafe_allow_html=True,
+            )
+            allow_mig = write_guard("cursor", "force_write_mig")
+            identities = list(load_identities())
+            chats = list(load_chats_light())
+            id_options = {
+                ws_ops.identity_label(i): i
+                for i in identities
+                if i.workspace_id and i.workspace_id != "(null)"
+            }
+            if not id_options:
+                st.info("没有可用的工作区身份。")
+            else:
+                src_label = st.selectbox(
+                    "源工作区（筛对话）",
+                    options=list(id_options.keys()),
+                    key="mig_src",
+                )
+                src = id_options[src_label]
+                src_chats = [
+                    c
+                    for c in chats
+                    if (c.workspace_id or "") == src.workspace_id
+                    or (
+                        not c.workspace_id
+                        and src.location
+                        and (c.workspace_path or "").replace("\\", "/").lower()
+                        == src.location.replace("\\", "/").lower()
+                    )
+                ]
+                st.caption(
+                    f"源身份 `{src.workspace_id[:18]}…` · 匹配对话 {len(src_chats)} · "
+                    f"{src.location or '-'}"
+                )
+                chat_labels = {
+                    f"{(c.cursor_name or c.suggested_title or '(untitled)')[:48]}  ·  {c.composer_id[:8]}": c
+                    for c in src_chats
+                    if c.composer_id
+                }
+                picked = st.multiselect(
+                    "选择要迁移/合并的对话",
+                    options=list(chat_labels.keys()),
+                    key="mig_chats",
+                )
+                tgt_choices = {
+                    k: v
+                    for k, v in id_options.items()
+                    if v.workspace_id != src.workspace_id
+                }
+                tgt_label = st.selectbox(
+                    "目标工作区",
+                    options=list(tgt_choices.keys()) or ["(无可用目标)"],
+                    key="mig_tgt",
+                )
+                b1, b2, b3 = st.columns([1.2, 1.2, 2])
+                with b1:
+                    do_mig = st.button(
+                        f"迁移选中 ({len(picked)})",
+                        type="primary",
+                        disabled=not picked
+                        or not allow_mig
+                        or tgt_label == "(无可用目标)",
+                        use_container_width=True,
+                        key="mig_do",
+                    )
+                with b2:
+                    do_all = st.button(
+                        f"合并该源全部 ({len(src_chats)})",
+                        disabled=not src_chats
+                        or not allow_mig
+                        or tgt_label == "(无可用目标)",
+                        use_container_width=True,
+                        key="mig_all",
+                    )
+                with b3:
+                    st.caption("合并 = 把源上全部（或选中）对话改绑到目标，不删源身份本身。")
+
+                def _run_migrate(cids: list[str]) -> None:
+                    tgt = tgt_choices[tgt_label]
+                    bak = backup_chats(store, cids, reason="workspace-migrate")
+                    res = migrate_cursor_chats(
+                        store,
+                        cids,
+                        target_workspace_id=tgt.workspace_id,
+                        target_identifier=tgt.identifier or {"id": tgt.workspace_id},
+                    )
+                    _bust_caches()
+                    msg = (
+                        f"已改绑 {res['ok']} 条 → `{tgt.display_name}` "
+                        f"（失败 {res['fail']}）· 请退出并重开 Cursor"
+                    )
+                    if bak:
+                        msg += f" · 备份 `{bak.name}`"
+                    st.success(msg)
+                    st.rerun()
+
+                if do_mig and allow_mig:
+                    _run_migrate([chat_labels[x].composer_id for x in picked])
+                if do_all and allow_mig:
+                    _run_migrate([c.composer_id for c in src_chats if c.composer_id])
+
+        with sub_clean:
+            st.markdown(
+                '<p class="hint">普通删除：清列表/缓存。硬删除：再清关联对话与 ~/.cursor 旁路。'
+                "<b>从不删磁盘源码</b>。</p>",
+                unsafe_allow_html=True,
+            )
+            if not ws_store.ok():
+                st.error(f"找不到 state.vscdb：`{ws_store.db_path}`")
+            else:
+                allow_write = write_guard("cursor", "force_write_ws")
+                f1, f2, f3, f4 = st.columns([2.2, 1.0, 1.0, 0.85])
+                with f1:
+                    q_ws = st.text_input(
+                        "筛选",
+                        key="ws_list_filter",
+                        placeholder="路径 / 名称",
+                        label_visibility="collapsed",
+                    )
+                with f2:
+                    only_ghost = st.checkbox("只看幽灵", value=False)
+                with f3:
+                    ws_hard = st.toggle("硬删除", value=False, key="ws_hard_toggle")
+                with f4:
+                    if st.button("刷新", key="ws_refresh", use_container_width=True):
+                        _bust_caches()
+                        st.rerun()
+
+                ws_del_tx = False
+                ws_del_sidecar = True
+                if ws_hard:
+                    st.markdown(
+                        '<div class="danger-banner">硬删除只清 Cursor 侧数据，不会动项目源码，也不会动 Codex 会话。</div>',
+                        unsafe_allow_html=True,
+                    )
+                    h1, h2 = st.columns(2)
+                    with h1:
+                        ws_del_tx = st.checkbox(
+                            "同时删除 agent-transcripts",
+                            value=True,
+                            key="ws_hard_del_transcript",
+                        )
+                    with h2:
+                        ws_del_sidecar = st.checkbox(
+                            "删除 .cursor/projects 旁路目录",
+                            value=True,
+                            key="ws_hard_del_sidecar",
+                        )
+
+                items = list(load_workspaces())
+                if q_ws.strip():
+                    ql = q_ws.strip().lower()
+                    items = [
+                        i
+                        for i in items
+                        if ql in i.path.lower() or ql in i.display_name.lower()
+                    ]
+                if only_ghost:
+                    items = [i for i in items if not i.exists]
+
+                m1, m2, m3 = st.columns(3)
+                m1.metric("可见", len(items))
+                m2.metric("幽灵", sum(1 for i in items if not i.exists))
+                m3.metric("repo", sum(1 for i in items if i.kind == "repo"))
+
+                view_items = items[:300]
+                s1, s2, s3 = st.columns([1, 1, 3.2])
+                with s1:
+                    if st.button("全选", key="ws_select_all", use_container_width=True):
+                        st.session_state["ws_table"] = {
+                            "selection": {
+                                "rows": list(range(len(view_items))),
+                                "columns": [],
+                                "cells": [],
+                            }
+                        }
+                        st.rerun()
+                with s2:
+                    if st.button("取消全选", key="ws_select_none", use_container_width=True):
+                        st.session_state["ws_table"] = {
+                            "selection": {"rows": [], "columns": [], "cells": []}
+                        }
+                        st.rerun()
+                with s3:
+                    st.caption("点表格左侧勾选。")
+
+                rows = []
+                for item in view_items:
+                    rows.append(
+                        {
+                            "名称": item.display_name,
+                            "状态": "幽灵"
+                            if not item.exists
+                            else ("repo" if item.kind == "repo" else "本地"),
+                            "路径": item.path,
+                            "来源": ", ".join(item.sources),
+                        }
+                    )
+                event = st.dataframe(
+                    pd.DataFrame(rows),
+                    width="stretch",
+                    hide_index=True,
+                    height=min(520, 48 + 35 * max(len(rows), 1)),
+                    on_select="rerun",
+                    selection_mode="multi-row",
+                    key="ws_table",
+                    column_config={
+                        "名称": st.column_config.TextColumn(width="medium"),
+                        "状态": st.column_config.TextColumn(width="small"),
+                        "路径": st.column_config.TextColumn(width="large"),
+                        "来源": st.column_config.TextColumn(width="medium"),
+                    },
+                )
+                sel_idx = list(event.selection.rows) if event and event.selection else []
+                a1, a2 = st.columns([1.3, 2.7])
+                del_label = (
+                    f"硬删除选中 ({len(sel_idx)})" if ws_hard else f"删除选中 ({len(sel_idx)})"
+                )
+                with a1:
+                    do_del = st.button(
+                        del_label,
+                        type="primary",
+                        disabled=not sel_idx or not allow_write,
+                        use_container_width=True,
+                        key="ws_batch_del",
+                    )
+                with a2:
+                    st.caption(
+                        "硬删只清 Cursor 侧数据，不删磁盘源码。"
+                        if ws_hard
+                        else "普通删除：只清列表/workspaceStorage 缓存。"
+                    )
+                if do_del and allow_write:
+                    from cursor_workspace_store import normalize_path_key
+
+                    paths = [view_items[i].path for i in sel_idx if 0 <= i < len(view_items)]
+                    reason = "workspace-hard-remove" if ws_hard else "workspace-remove"
+                    bak = backup_workspace_paths(store, paths, reason=reason)
+                    total_chats = 0
+                    sidecar_n = 0
+                    if ws_hard:
+                        chat_recs = load_chats_light()
+                        for p in paths:
+                            pn = normalize_path_key(p)
+                            ids = [
+                                r.composer_id
+                                for r in chat_recs
+                                if r.composer_id
+                                and normalize_path_key(r.workspace_path or "") == pn
+                            ]
+                            ids = list(dict.fromkeys(ids))
+                            if ids:
+                                backup_chats(
+                                    store, ids, reason="workspace-hard-remove-chats"
+                                )
+                            info = ws_store.hard_remove_workspace(
+                                p,
+                                sync_store=store,
+                                chat_ids=ids,
+                                remove_transcripts=ws_del_tx,
+                                remove_cursor_sidecar=ws_del_sidecar,
+                            )
+                            total_chats += int(info.get("chats") or 0)
+                            sidecar_n += len(info.get("sidecar_dirs") or [])
+                    else:
+                        for p in paths:
+                            ws_store.remove_workspace(p)
+                    _bust_caches()
+                    if ws_hard:
+                        msg = (
+                            f"已硬删除 {len(paths)} 个工作区缓存 · 关联对话 {total_chats} · "
+                            f"旁路目录 {sidecar_n} · 请退出并重开 Cursor"
+                        )
+                    else:
+                        msg = f"已移除 {len(paths)} 条 · 请退出并重开 Cursor"
+                    if bak:
+                        msg += f" · 备份 `{bak.name}`"
+                    st.success(msg)
+                    st.rerun()
 
     with tab_chats:
         st.markdown(
@@ -797,22 +1089,24 @@ if product == "cursor":
 
 1. 双击 `open.vbs`：结束旧 8501 → 启动 → 打开网页  
 2. 顶部切换到 **Cursor 工作台**  
-3. 退出 Cursor 后再做删除类操作  
+3. **工作区 → 身份清单**：看文件夹 / `.code-workspace` / Untitled 及对话数、路径  
+4. **工作区 → 迁移 / 合并**：把对话改绑到另一个身份（如 Untitled → Python.code-workspace）  
+5. 写入前尽量退出 Cursor  
 
 ### 备份
 
-- 归档 / 硬删 / 清工作区前自动写入 `{BACKUP_ROOT}`  
+- 归档 / 硬删 / 清工作区 / 迁移前自动写入 `{BACKUP_ROOT}`  
 - 含 `composerHeaders` + `composerData` + 相关 ItemTable 键  
 - **不含** `bubbleId` 正文（太大）
 
 ### 维护
 
-- 对话列表改为按 id 精确读 `composerData`，避免扫整库卡死  
-- 硬删后请到「维护」页做 VACUUM，否则 `state.vscdb` 体积不降  
+- 对话列表按 id 精确读 `composerData`，避免扫整库  
+- 硬删后请到「维护」页 VACUUM  
 
 ### 隔离
 
-Cursor 对话硬删 **不会** 删除 `~/.codex/sessions`。要清 Codex 会话，请切到 Codex 工作台。
+Cursor 操作 **不会** 动 `~/.codex/sessions`。
 """
         )
 
@@ -820,9 +1114,89 @@ Cursor 对话硬删 **不会** 删除 `~/.codex/sessions`。要清 Codex 会话�
 # Codex 工作台
 # =============================================================================
 else:
-    tab_sess, tab_sync, tab_mcp, tab_help = st.tabs(
-        ["会话", "同步", "MCP", "说明"]
+    tab_proj, tab_sess, tab_sync, tab_mcp, tab_help = st.tabs(
+        ["项目 / 工作区", "会话", "同步", "MCP", "说明"]
     )
+
+    with tab_proj:
+        st.markdown(
+            '<p class="hint">Codex 按会话 <code>cwd</code> 归组，相当于「项目工作区」。'
+            "可查看位置与会话数，并把选中会话改绑到另一个目录。</p>",
+            unsafe_allow_html=True,
+        )
+        allow_cx = write_guard("codex", "force_write_codex_proj")
+        if st.button("刷新项目", key="cx_proj_refresh"):
+            _bust_caches()
+            st.rerun()
+        records = list(load_codex_sessions())
+        projects = list_codex_projects(records)
+        m1, m2, m3 = st.columns(3)
+        m1.metric("项目", len(projects))
+        m2.metric("会话", len(records))
+        m3.metric("幽灵 cwd", sum(1 for p in projects if not p.exists))
+
+        rows = []
+        for p in projects:
+            rows.append(
+                {
+                    "cwd": p.cwd,
+                    "会话": p.session_count,
+                    "活跃": p.active,
+                    "归档": p.archived,
+                    "缺失": p.missing,
+                    "存在": "是" if p.exists else "否",
+                    "示例": " · ".join(p.sample_titles) if p.sample_titles else "-",
+                }
+            )
+        st.dataframe(
+            pd.DataFrame(rows),
+            width="stretch",
+            hide_index=True,
+            height=min(420, 48 + 34 * max(len(rows), 1)),
+            column_config={
+                "cwd": st.column_config.TextColumn(width="large"),
+                "示例": st.column_config.TextColumn(width="large"),
+            },
+        )
+
+        st.markdown(
+            '<p class="panel-title">会话 cwd 改绑（迁移）</p>',
+            unsafe_allow_html=True,
+        )
+        cwd_opts = [p.cwd for p in projects]
+        src_cwd = st.selectbox("源项目 cwd", cwd_opts, key="cx_mig_src")
+        src_sess = [r for r in records if ((r.cwd or "").strip() or "(未绑定 cwd)") == src_cwd]
+        sess_labels = {
+            f"{(r.title or '(untitled)')[:40]} · {r.session_id[:8]}": r for r in src_sess
+        }
+        picked = st.multiselect("选择会话", list(sess_labels.keys()), key="cx_mig_sess")
+        tgt_cwd = st.text_input(
+            "目标 cwd（绝对路径）",
+            value="",
+            placeholder=r"D:\Document\01programming\Python",
+            key="cx_mig_tgt",
+        )
+        if st.button(
+            f"改绑选中 ({len(picked)})",
+            type="primary",
+            disabled=not picked or not tgt_cwd.strip() or not allow_cx,
+            key="cx_mig_do",
+        ):
+            bak = backup_codex_sessions(
+                [sess_labels[x] for x in picked], reason="codex-cwd-rebind"
+            )
+            ok_n = 0
+            for lab in picked:
+                if rebind_codex_session_cwd(
+                    sess_labels[lab], tgt_cwd.strip(), codex_home=store.codex_home
+                ):
+                    ok_n += 1
+            _bust_caches()
+            msg = f"已改绑 {ok_n}/{len(picked)} 条 cwd → `{tgt_cwd.strip()}`"
+            if bak:
+                msg += f" · 备份 `{bak.name}`"
+            st.success(msg)
+            st.rerun()
 
     with tab_sess:
         st.markdown(
@@ -1133,23 +1507,19 @@ else:
             f"""
 ### Codex 工作台
 
-1. 双击 `open.vbs`：结束旧 8501 → 启动 → 打开网页  
-2. 顶部切换到 **Codex 工作台**  
-3. 退出 Codex / ChatGPT 后再做删除类操作  
+1. 双击 `open.vbs` → 顶部切到 **Codex 工作台**  
+2. **项目 / 工作区**：按 `cwd` 看有哪些项目、位置、会话数；可把会话改绑到新目录  
+3. **会话**：归档 / 硬删  
+4. 写入前尽量退出 Codex / ChatGPT  
 
 ### 会话
 
 - 来源：`session_index.jsonl` + `sessions/**/*.jsonl` + `state_*.sqlite`  
 - 归档：rollout 移到 `archived_sessions/`  
 - 硬删：文件 + 索引 + SQLite 线程行  
-- 超过 80MB 的 rollout 只备份元数据  
-
-### 备份
-
-写入 `{BACKUP_ROOT}`，reason 以 `codex-` 开头。  
 
 ### 隔离
 
-Codex 会话删除 **不会** 改 Cursor `state.vscdb`。要清 Cursor 对话，请切到 Cursor 工作台。
+Codex 操作 **不会** 改 Cursor `state.vscdb`。
 """
         )

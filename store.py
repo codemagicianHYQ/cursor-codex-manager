@@ -94,17 +94,123 @@ def process_running(image: str) -> bool:
         return False
 
 
+CODEX_PROCESS_IMAGES = (
+    "ChatGPT.exe",
+    "codex.exe",
+    "Codex.exe",
+    "Codex CLI.exe",
+)
+
+
 def codex_process_running() -> bool:
     """Codex / ChatGPT 桌面端可能的进程名。"""
-    for name in (
-        "ChatGPT.exe",
-        "codex.exe",
-        "Codex.exe",
-        "Codex CLI.exe",
-    ):
-        if process_running(name):
-            return True
-    return False
+    return any(process_running(name) for name in CODEX_PROCESS_IMAGES)
+
+
+def _no_window_flags() -> int:
+    if sys.platform == "win32":
+        return getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    return 0
+
+
+def list_running_images(images: list[str] | tuple[str, ...]) -> list[str]:
+    return [name for name in images if process_running(name)]
+
+
+def quit_windows_apps(
+    images: list[str] | tuple[str, ...],
+    *,
+    force: bool = False,
+    wait_sec: float = 10.0,
+    poll_sec: float = 0.4,
+) -> dict[str, Any]:
+    """Ask Windows apps to exit (taskkill). Soft first unless force=True.
+
+    Returns ``{ok, tried, still_running, force, messages}``.
+    """
+    import time
+
+    tried = list_running_images(images)
+    result: dict[str, Any] = {
+        "ok": False,
+        "tried": tried,
+        "still_running": [],
+        "force": force,
+        "messages": [],
+    }
+    if not tried:
+        result["ok"] = True
+        result["messages"].append("未检测到目标进程")
+        return result
+
+    flags = _no_window_flags()
+
+    def _kill(force_flag: bool) -> None:
+        for name in tried:
+            cmd = ["taskkill", "/IM", name]
+            if force_flag:
+                cmd.extend(["/F", "/T"])
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="ignore",
+                    creationflags=flags,
+                    timeout=20,
+                )
+                out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+                if out:
+                    result["messages"].append(f"{name}: {out[:200]}")
+            except (OSError, subprocess.SubprocessError) as e:
+                result["messages"].append(f"{name}: {e}")
+
+    _kill(force)
+    deadline = time.time() + max(0.5, wait_sec)
+    while time.time() < deadline:
+        left = list_running_images(images)
+        if not left:
+            break
+        time.sleep(poll_sec)
+
+    left = list_running_images(images)
+    # soft close failed → one force pass
+    if left and not force:
+        result["messages"].append("正常关闭超时，改为强制结束…")
+        _kill(True)
+        deadline = time.time() + max(2.0, wait_sec * 0.5)
+        while time.time() < deadline:
+            left = list_running_images(images)
+            if not left:
+                break
+            time.sleep(poll_sec)
+        left = list_running_images(images)
+        result["force"] = True
+
+    result["still_running"] = left
+    result["ok"] = not left
+    if result["ok"]:
+        result["messages"].append("已退出")
+    else:
+        result["messages"].append("仍有进程：" + ", ".join(left))
+    return result
+
+
+def quit_cursor(*, force: bool = False, wait_sec: float = 12.0) -> dict[str, Any]:
+    return quit_windows_apps(
+        ("Cursor.exe",),
+        force=force,
+        wait_sec=wait_sec,
+    )
+
+
+def quit_codex(*, force: bool = False, wait_sec: float = 12.0) -> dict[str, Any]:
+    return quit_windows_apps(
+        CODEX_PROCESS_IMAGES,
+        force=force,
+        wait_sec=wait_sec,
+    )
 
 
 @dataclass
@@ -337,8 +443,13 @@ class SyncStore:
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         obj = {}
                 obj.setdefault("composerId", str(cid))
-                if wid and "workspaceIdentifier" not in obj:
-                    obj["workspaceIdentifier"] = {"id": str(wid)}
+                if wid:
+                    obj["_workspaceId"] = str(wid)
+                    wi = obj.get("workspaceIdentifier")
+                    if not isinstance(wi, dict):
+                        obj["workspaceIdentifier"] = {"id": str(wid)}
+                    elif not wi.get("id"):
+                        wi["id"] = str(wid)
                 obj["createdAt"] = int(obj.get("createdAt") or created or 0)
                 obj["lastUpdatedAt"] = int(obj.get("lastUpdatedAt") or updated or 0)
                 obj["isArchived"] = bool(obj.get("isArchived") or archived)

@@ -35,6 +35,7 @@ class ChatRecord:
     created_at: int = 0
     is_archived: bool = False
     workspace_path: str = ""
+    workspace_id: str = ""
     project_slug: str = ""
     transcript_path: str = ""
     first_user_preview: str = ""
@@ -165,10 +166,31 @@ def workspace_from_header(e: dict[str, Any]) -> str:
             fs = str(uri.get("fsPath") or "").strip()
             if fs:
                 return fs
+        cfg = wi.get("configPath") or {}
+        if isinstance(cfg, dict):
+            ext = str(cfg.get("external") or cfg.get("path") or "").strip()
+            if ext.startswith("file:"):
+                from cursor_workspace_store import uri_to_path
+
+                p = uri_to_path(ext)
+                if p:
+                    return p
+            elif ext:
+                return ext.replace("/", "\\") if ":" in ext else ext
         wid = str(wi.get("id") or "").strip()
         if wid == "empty-window":
             return "(空窗口)"
         # 只有 hash/数字 id、没有路径时不要当成独立工作区（后面用 transcript slug）
+    return ""
+
+
+def workspace_id_from_header(e: dict[str, Any]) -> str:
+    wid = str(e.get("_workspaceId") or "").strip()
+    if wid:
+        return wid
+    wi = e.get("workspaceIdentifier") or {}
+    if isinstance(wi, dict):
+        return str(wi.get("id") or "").strip()
     return ""
 
 
@@ -291,6 +313,9 @@ class ChatInventory:
                 or workspace_from_data_meta(meta)
                 or decode_project_slug(proj)
             )
+            wid = workspace_id_from_header(e)
+            if not wid and isinstance(meta.get("workspaceIdentifier"), dict):
+                wid = str((meta.get("workspaceIdentifier") or {}).get("id") or "")
             rec = ChatRecord(
                 composer_id=cid,
                 cursor_name=display_cursor,
@@ -309,6 +334,7 @@ class ChatInventory:
                 created_at=int(e.get("createdAt") or meta.get("createdAt") or 0),
                 is_archived=bool(e.get("isArchived") or meta.get("isArchived")),
                 workspace_path=wp,
+                workspace_id=wid,
                 project_slug=proj,
                 transcript_path=tpath if (not light or tpath) else "",
                 first_user_preview=clean_title(first, 80) if first else "",

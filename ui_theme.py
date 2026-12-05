@@ -14,7 +14,7 @@ THEMES = {
         "btn": "#0f766e",
         "btn_hover": "#14b8a6",
         "word": "Cursor",
-        "sub": "工作区 · 对话 · 标题",
+        "sub": "身份 · 迁移 · 对话 · 标题",
     },
     "codex": {
         "accent": "#fbbf24",
@@ -24,7 +24,7 @@ THEMES = {
         "btn": "#b45309",
         "btn_hover": "#f59e0b",
         "word": "Codex",
-        "sub": "会话 · 同步 · MCP",
+        "sub": "项目 · 会话 · 同步 · MCP",
     },
 }
 
@@ -218,6 +218,27 @@ def inject_theme(product: str) -> None:
 
   .hint {{ color: var(--muted); font-size: 0.88rem; line-height: 1.55; margin: 0.15rem 0 0.85rem; }}
   [data-testid="stCaption"], .stCaption {{ color: var(--muted) !important; }}
+  .kind-badge {{
+    display: inline-block;
+    padding: .12rem .45rem;
+    border-radius: 999px;
+    font-size: .72rem;
+    font-weight: 700;
+    letter-spacing: .02em;
+    border: 1px solid var(--line-strong);
+    background: rgba(255,255,255,.04);
+  }}
+  .kind-folder {{ color: #7dd3fc; border-color: rgba(125,211,252,.35); }}
+  .kind-code-workspace {{ color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }}
+  .kind-untitled {{ color: #c4b5fd; border-color: rgba(196,181,253,.35); }}
+  .kind-remote {{ color: #f9a8d4; border-color: rgba(249,168,212,.35); }}
+  .kind-empty, .kind-orphan {{ color: #fda4af; border-color: rgba(253,164,175,.35); }}
+  .panel-title {{
+    font-size: 1.05rem;
+    font-weight: 700;
+    margin: .2rem 0 .35rem;
+    letter-spacing: -.02em;
+  }}
 
   .brand-kicker {{
     display: inline-flex;

@@ -1,8 +1,8 @@
-' Silent open: no console window. Double-click this (or pin to taskbar).
-' Tries py launcher / pythonw / python; writes data\launch_error.txt on failure.
-' Keep strings ASCII-only: WScript may misparse UTF-8 Chinese as broken quotes.
+' Silent open: no console. Double-click or pin to taskbar.
+' Prefer Python that has streamlit; wait for launch.py exit code.
+' ASCII-only strings for WScript.
 Option Explicit
-Dim sh, fso, root, errFile
+Dim sh, fso, root, errFile, code
 Set sh = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 root = fso.GetParentFolderName(WScript.ScriptFullName)
@@ -13,25 +13,44 @@ If Not fso.FolderExists(root & "\data") Then
   fso.CreateFolder root & "\data"
 End If
 
-If TryRun("py -3 launch.py") Then WScript.Quit 0
-If TryRun("pythonw.exe launch.py") Then WScript.Quit 0
-If TryRun("python.exe launch.py") Then WScript.Quit 0
+' Truncate previous error log
+On Error Resume Next
+If fso.FileExists(errFile) Then fso.DeleteFile errFile, True
+On Error GoTo 0
 
-WriteErr "No py/pythonw/python found. Install Python 3.10+ with PATH, then: pip install -r requirements.txt"
+' 1) Known good env (veighna has streamlit)
+If TryRunWait("""D:\Tools\veighna_studio\pythonw.exe"" launch.py") Then WScript.Quit 0
+If TryRunWait("""D:\Tools\veighna_studio\python.exe"" launch.py") Then WScript.Quit 0
+
+' 2) PATH pythonw / python
+If TryRunWait("pythonw.exe launch.py") Then WScript.Quit 0
+If TryRunWait("python.exe launch.py") Then WScript.Quit 0
+
+' 3) py launcher last (often points at bare Python312)
+If TryRunWait("py -3 launch.py") Then WScript.Quit 0
+
+WriteErr "No working Python+streamlit. Install deps: pip install -r requirements.txt"
 MsgBox "Launch failed. See data\launch_error.txt", vbExclamation, "Cursor Codex Manager"
 WScript.Quit 1
 
-Function TryRun(cmdline)
+Function TryRunWait(cmdline)
   On Error Resume Next
-  sh.Run cmdline, 0, False
-  If Err.Number = 0 Then
-    TryRun = True
-  Else
+  Err.Clear
+  code = sh.Run(cmdline, 0, True)
+  If Err.Number <> 0 Then
     WriteErr "Try failed: " & cmdline & " / Err=" & Err.Number & " " & Err.Description
     Err.Clear
-    TryRun = False
+    TryRunWait = False
+    On Error GoTo 0
+    Exit Function
   End If
   On Error GoTo 0
+  If code = 0 Then
+    TryRunWait = True
+  Else
+    WriteErr "Launch exit " & code & ": " & cmdline & " (see data\streamlit.log)"
+    TryRunWait = False
+  End If
 End Function
 
 Sub WriteErr(msg)
